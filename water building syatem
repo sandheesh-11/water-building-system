@@ -1,0 +1,196 @@
+import abc
+import csv
+import json
+from datetime import datetime
+
+# ==========================================
+# Task (d): Custom Exceptions
+# ==========================================
+class BillingError(Exception):
+    """Base exception for billing system errors."""
+    pass
+
+class InvalidCategoryError(BillingError):
+    """Raised when an unrecognized customer category is encountered."""
+    pass
+
+class NegativeConsumptionError(BillingError):
+    """Raised when consumption value is negative."""
+    pass
+
+class MissingFieldError(BillingError):
+    """Raised when required fields are missing in customer data."""
+    pass
+
+class MalformedConfigError(BillingError):
+    """Raised when the JSON configuration file is invalid."""
+    pass
+
+
+# ==========================================
+# Task (a): Base & Derived Consumer Classes
+# ==========================================
+class WaterConsumer(abc.ABC):
+    """Abstract base class for all water consumers."""
+
+    def __init__(self, customer_id: str, category: str, consumption: float, payment_due_date: str, payment_date: str):
+        if consumption < 0:
+            raise NegativeConsumptionError(f"Consumption cannot be negative: {consumption}")
+        self.customer_id = customer_id
+        self.category = category
+        self.consumption = consumption
+        self.payment_due_date = datetime.strptime(payment_due_date.strip(), "%Y-%m-%d")
+        self.payment_date = datetime.strptime(payment_date.strip(), "%Y-%m-%d")
+
+    @abc.abstractmethod
+    def compute_bill(self, tariff_rules: list) -> float:
+        """Abstract method to compute bill based on category-specific slab rules."""
+        pass
+
+    def is_late(self) -> bool:
+        """Check if payment date exceeds the due date."""
+        return self.payment_date > self.payment_due_date
+
+
+def calculate_slab_bill(consumption: float, slabs: list) -> float:
+    """Helper method to compute progressive slab pricing."""
+    bill = 0.0
+    for slab in slabs:
+        min_vol = slab["min"]
+        max_vol = slab["max"]  # float('inf') for open-ended slab
+        rate = slab["rate"]
+
+        if consumption > min_vol:
+            taxable_vol = min(consumption, max_vol) - min_vol
+            bill += taxable_vol * rate
+    return bill
+
+
+class ResidentialConsumer(WaterConsumer):
+    def compute_bill(self, tariff_rules: list) -> float:
+        return calculate_slab_bill(self.consumption, tariff_rules)
+
+
+class CommercialConsumer(WaterConsumer):
+    def compute_bill(self, tariff_rules: list) -> float:
+        return calculate_slab_bill(self.consumption, tariff_rules)
+
+
+class IndustrialConsumer(WaterConsumer):
+    def compute_bill(self, tariff_rules: list) -> float:
+        return calculate_slab_bill(self.consumption, tariff_rules)
+
+
+# ==========================================
+# Task (b): Tariff Loader Module
+# ==========================================
+def load_tariff_config(config_path: str = "tariff_config.json") -> dict:
+    """Reads JSON tariff configuration file and returns category map."""
+    try:
+        with open(config_path, "r") as file:
+            return json.load(file)
+    except (json.JSONDecodeError, FileNotFoundError) as e:
+        raise MalformedConfigError(f"Failed to load or parse JSON config: {e}")
+
+
+# ==========================================
+# Task (c) & (e): Billing Engine & Reporting
+# ==========================================
+CONSUMER_MAP = {
+    "Residential": ResidentialConsumer,
+    "Commercial": CommercialConsumer,
+    "Industrial": IndustrialConsumer,
+}
+
+def process_billing(csv_path: str = "customers.csv", config_path: str = "tariff_config.json"):
+    tariff_config = load_tariff_config(config_path)
+    
+    bills_data = []
+    category_revenue = {cat: 0.0 for cat in tariff_config.keys()}
+
+    with open(csv_path, "r") as file:
+        reader = csv.DictReader(file)
+        for row in reader:
+            # Task (d): Validate required fields
+            required_fields = ["customer_id", "category", "consumption", "payment_due_date", "payment_date"]
+            if not all(k in row and row[k] for k in required_fields):
+                raise MissingFieldError(f"Missing required field in row: {row}")
+
+            cat = row["category"].strip()
+            if cat not in CONSUMER_MAP:
+                raise InvalidCategoryError(f"Unrecognized customer category: {cat}")
+
+            # Instantiate class dynamically
+            consumer_cls = CONSUMER_MAP[cat]
+            consumer = consumer_cls(
+                customer_id=row["customer_id"].strip(),
+                category=cat,
+                consumption=float(row["consumption"]),
+                payment_due_date=row["payment_due_date"],
+                payment_date=row["payment_date"]
+            )
+
+            # Compute bill and late fee
+            base_bill = consumer.compute_bill(tariff_config[cat])
+            late_fee = (base_bill * 0.05) if consumer.is_late() else 0.0
+            total_amount = base_bill + late_fee
+
+            # Track total revenue per category
+            category_revenue[cat] = category_revenue.get(cat, 0.0) + total_amount
+
+            bills_data.append({
+                "id": consumer.customer_id,
+                "type": consumer.category,
+                "consumption": consumer.consumption,
+                "bill": base_bill,
+                "late_fee": late_fee,
+                "total": total_amount
+            })
+
+    # Task (e): Write consolidated bills_report.txt
+    with open("bills_report.txt", "w") as f:
+        f.write("ID | Type | Consumption (kL) | Base Bill (₹) | Late Fee (₹) | Total Amount (₹)\n")
+        f.write("-" * 75 + "\n")
+        for b in bills_data:
+            f.write(f"{b['id']} | {b['type']} | {b['consumption']} | {b['bill']:.2f} | {b['late_fee']:.2f} | {b['total']:.2f}\n")
+
+    # Task (e): Write summary_report.txt
+    with open("summary_report.txt", "w") as f:
+        f.write("Category Summary Revenue Report\n")
+        f.write("=" * 35 + "\n")
+        for cat, revenue in category_revenue.items():
+            f.write(f"{cat}: ₹{revenue:.2f}\n")
+
+
+# Sample creation of input files for testing
+def setup_sample_files():
+    # Sample JSON
+    tariff_json = {
+        "Residential": [
+            {"min": 0, "max": 20, "rate": 20},
+            {"min": 20, "max": 50, "rate": 35},
+            {"min": 50, "max": float("inf"), "rate": 50}
+        ],
+        "Commercial": [
+            {"min": 0, "max": 50, "rate": 50},
+            {"min": 50, "max": float("inf"), "rate": 75}
+        ],
+        "Industrial": [
+            {"min": 0, "max": float("inf"), "rate": 100}
+        ]
+    }
+    with open("tariff_config.json", "w") as f:
+        json.dump(tariff_json, f, indent=4)
+
+    # Sample CSV
+    csv_content = """customer_id,category,consumption,payment_due_date,payment_date
+C101,Residential,45,2026-03-01,2026-02-25
+C102,Commercial,60,2026-03-01,2026-03-05
+C103,Industrial,150,2026-03-01,2026-03-01
+"""
+    with open("customers.csv", "w") as f:
+        f.write(csv_content)
+
+if __name__ == "__main__":
+    setup_sample_files()
+    process_billing()
